@@ -28,5 +28,17 @@ export const insertEntrySchema = createInsertSchema(entries).omit({
   author: z.string().trim().max(60).default("Lerngruppe"),
 });
 export type InsertEntry = z.infer<typeof insertEntrySchema>;
-export type Entry = typeof entries.$inferSelect;
+// The browser scales photos down first. All photos of one entry travel in one request,
+// which has to stay below the 4 MB JSON limit here and Vercel's 4.5 MB body limit.
+export const MAX_PHOTOS = 4;
+export const MAX_PHOTO_BYTES = 700_000;
+const caption = z.string().trim().max(200, "Die Bildbeschreibung ist zu lang.").default("");
+export const photosSchema = z.array(z.union([
+  z.object({ id: z.string().min(1).max(60), caption }),
+  z.object({ data: z.base64().min(1).max(Math.ceil(MAX_PHOTO_BYTES / 3) * 4, "Ein Foto ist zu groß."), caption }),
+])).max(MAX_PHOTOS, `Pro Eintrag sind höchstens ${MAX_PHOTOS} Fotos möglich.`);
+export type PhotoInput = z.infer<typeof photosSchema>[number];
+export type PhotoMeta = { id: string; caption: string };
+export type EntryRow = typeof entries.$inferSelect;
+export type Entry = EntryRow & { photos: PhotoMeta[] };
 export const conceptKey = (value: string) => value.normalize("NFC").trim().toLocaleLowerCase("de-DE");

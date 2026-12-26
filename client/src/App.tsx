@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { Router, useLocation } from "wouter";
 import { useHashLocation } from "wouter/use-hash-location";
@@ -7,11 +7,12 @@ import * as Dialog from "@radix-ui/react-dialog";
 import {
   BookOpen, Plus, Search, ArrowUpRight, ArrowRight, ChevronRight, ChevronLeft,
   X, ShieldCheck, Moon, Sun, Download, Upload, Pencil, Trash2, Layers, Menu,
-  HelpCircle, Check, RotateCw, Shuffle, Leaf, Users, LogOut, AlertCircle, FileText,
+  HelpCircle, Check, RotateCw, Shuffle, Leaf, Users, LogOut, AlertCircle, ImagePlus,
 } from "lucide-react";
 import { apiRequest, queryClient, setAdminToken, apiUrl } from "./lib/queryClient";
 import { Form } from "@/components/ui/form";
-import type { Entry } from "@shared/schema";
+import { base64Of, shrinkPhoto } from "./lib/photos";
+import { MAX_PHOTOS, type Entry, type PhotoMeta } from "@shared/schema";
 import { categoryNames } from "@shared/categories";
 import "./index.css";
 
@@ -31,6 +32,76 @@ function Modal({ title, description, children, close, wide = false }: { title: s
     </Dialog.Content>
   </Dialog.Portal></Dialog.Root>;
 }
+const photoUrl = (photo: PhotoMeta) => apiUrl(`/api/photos/${photo.id}`);
+/** Already saved photos have an id, new ones carry their data as a data URL in src. */
+type PhotoDraft = { key: string; id?: string; src: string; caption: string };
+
+function PhotoFields({ photos, change, busy, setBusy }: { photos: PhotoDraft[]; change: (update: (current: PhotoDraft[]) => PhotoDraft[]) => void; busy: boolean; setBusy: (busy: boolean) => void }) {
+  const [error, setError] = useState("");
+  const [dragging, setDragging] = useState(false);
+  const section = useRef<HTMLElement>(null);
+  const add = async (files: File[]) => {
+    if (!files.length || busy) return;
+    const free = MAX_PHOTOS - photos.length;
+    setError(files.length > free ? `Pro Eintrag sind höchstens ${MAX_PHOTOS} Fotos möglich.` : "");
+    setBusy(true);
+    try {
+      for (const file of files.slice(0, free)) {
+        const src = await shrinkPhoto(file);
+        change(current => [...current, { key: crypto.randomUUID(), src, caption: "" }]);
+      }
+    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  };
+  const latestAdd = useRef(add);
+  latestAdd.current = add;
+  // Pasting a screenshot works anywhere in the form, pasting text stays untouched.
+  useEffect(() => {
+    const form = section.current?.closest("form");
+    const paste = (event: ClipboardEvent) => {
+      const data = event.clipboardData;
+      const files = Array.from(data?.files || []).filter(f => f.type.startsWith("image/"));
+      if (!files.length || data?.types.includes("text/plain")) return;
+      event.preventDefault();
+      latestAdd.current(files);
+    };
+    form?.addEventListener("paste", paste);
+    return () => form?.removeEventListener("paste", paste);
+  }, []);
+  return <section ref={section} className={`photo-fields ${dragging ? "dragging" : ""}`} aria-label="Fotos"
+    onDragOver={e => { e.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)}
+    onDrop={e => { e.preventDefault(); setDragging(false); add(Array.from(e.dataTransfer.files)); }}>
+    <div className="photo-fields-title">Fotos <small>optional, bis zu {MAX_PHOTOS}</small></div>
+    {photos.map((photo, i) => <div className="photo-draft" key={photo.key}>
+      <img src={photo.src} alt=""/>
+      <input aria-label={`Beschreibung für Foto ${i + 1}`} data-testid={`photo-caption-${i}`} placeholder="Was ist zu sehen? (optional)" maxLength={200} value={photo.caption} onChange={e => { const caption = e.target.value; change(current => current.map(p => p.key === photo.key ? { ...p, caption } : p)); }}/>
+      <button type="button" className="icon-button danger" aria-label={`Foto ${i + 1} entfernen`} data-testid={`photo-remove-${i}`} onClick={() => change(current => current.filter(p => p.key !== photo.key))}><Trash2 size={16}/></button>
+    </div>)}
+    {photos.length < MAX_PHOTOS && <label className="photo-add"><ImagePlus size={19}/>{busy ? "Foto wird vorbereitet …" : photos.length ? "Weiteres Foto hinzufügen" : "Foto hinzufügen"}
+      <input type="file" className="sr-only" multiple disabled={busy} accept="image/jpeg,image/png,image/webp" data-testid="input-photos" onChange={e => { const files = Array.from(e.target.files || []); e.target.value = ""; add(files); }}/></label>}
+    {error && <div role="alert" className="error"><AlertCircle size={17}/>{error}</div>}
+  </section>;
+}
+
+function PhotoViewer({ entry, start, close }: { entry: Entry; start: number; close: () => void }) {
+  const [index, setIndex] = useState(start);
+  const count = entry.photos.length;
+  const photo = entry.photos[index];
+  useEffect(() => {
+    if (count < 2) return;
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "ArrowRight") setIndex(i => (i + 1) % count);
+      if (e.key === "ArrowLeft") setIndex(i => (i - 1 + count) % count);
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [count]);
+  if (!photo) return null;
+  return <Modal title={entry.concept} description={photo.caption || "Foto zum Eintrag"} close={close} wide>
+    <img className="photo-large" src={photoUrl(photo)} alt={photo.caption || `Foto zu ${entry.concept}`} data-testid="photo-large"/>
+    {count > 1 && <footer className="modal-footer photo-nav"><button className="button secondary" onClick={() => setIndex((index - 1 + count) % count)}><ChevronLeft size={16}/>Zurück</button><span>{index + 1} von {count}</span><button className="button secondary" data-testid="photo-next" onClick={() => setIndex((index + 1) % count)}>Weiter<ChevronRight size={16}/></button></footer>}
+  </Modal>;
+}
+
 type EditFields = { concept: string; definition: string; example: string; category: string; aliases: string; source: string; author: string };
 
 function Editor({ entry, categories, done, close }: { entry?: Entry; categories: string[]; done: (message: string) => void; close: () => void }) {
@@ -40,6 +111,12 @@ function Editor({ entry, categories, done, close }: { entry?: Entry; categories:
     source: entry?.source || "", author: entry?.author || "",
   } });
   const [error, setError] = useState("");
+  const [savedPhotos] = useState<PhotoDraft[]>(() => (entry?.photos || []).map(p => ({ key: p.id, id: p.id, src: photoUrl(p), caption: p.caption })));
+  const [photos, setPhotos] = useState(savedPhotos);
+  const [photosBusy, setPhotosBusy] = useState(false);
+  const dirty = form.formState.isDirty || photos !== savedPhotos;
+  // A tap next to the dialog or Escape must not throw away a carefully written explanation.
+  const leave = () => { if (!form.formState.isSubmitting && (!dirty || window.confirm("Deine Eingaben sind noch nicht gespeichert. Trotzdem schließen?"))) close(); };
   async function save(values: EditFields) {
     setError("");
     try {
@@ -47,22 +124,24 @@ function Editor({ entry, categories, done, close }: { entry?: Entry; categories:
         ...values, categories: values.category.split(";").map(s => s.trim()).filter(Boolean),
         aliases: values.aliases.split(";").map(s => s.trim()).filter(Boolean),
         author: values.author || "Lerngruppe", version: entry?.version,
+        photos: photos.map(p => p.id ? { id: p.id, caption: p.caption } : { data: base64Of(p.src), caption: p.caption }),
       });
       done(entry ? "Änderungen gespeichert." : "Ein Begriff mehr. Danke fürs Mitdenken!");
     } catch (e) { setError((e as Error).message); }
   }
-  return <Modal title={entry ? "Eintrag bearbeiten" : "Wissen, das weiterhilft."} description={entry ? "Ändere den Eintrag für eure gesamte Lerngruppe." : "Erkläre einen Begriff in deinen Worten. Die anderen werden's dir danken."} close={close} wide>
+  return <Modal title={entry ? "Eintrag bearbeiten" : "Wissen, das weiterhilft."} description={entry ? "Ändere den Eintrag für eure gesamte Lerngruppe." : "Erkläre einen Begriff in deinen Worten. Die anderen werden's dir danken."} close={leave} wide>
     <Form {...form}><form className="entry-form" onSubmit={form.handleSubmit(save)}>
       <label>Fachbegriff <span>*</span><input data-testid="input-concept" autoFocus placeholder="z. B. Propriozeption" maxLength={150} {...form.register("concept", { required: true })} required/></label>
       <label>Was bedeutet das? <span>*</span><textarea data-testid="input-definition" placeholder="Eine verständliche Erklärung, gerne kurz und klar." rows={5} maxLength={20000} {...form.register("definition", { required: true, minLength: 3 })} required minLength={3}/></label>
       <label>Ein Beispiel aus dem Alltag <small>optional</small><textarea data-testid="input-example" placeholder="So wird der Begriff greifbar …" rows={2} maxLength={5000} {...form.register("example")}/></label>
       <div className="form-grid"><label>Kategorie <span>*</span><input data-testid="input-category" list="categories" {...form.register("category", { required: true })} required/><datalist id="categories">{categories.map(c => <option key={c}>{c}</option>)}</datalist><small>Mehrere Kategorien mit ; trennen.</small></label>
         <label>Dein Name <small>optional</small><input data-testid="input-author" placeholder="z. B. Catha" maxLength={60} {...form.register("author")}/></label></div>
+      <PhotoFields photos={photos} change={setPhotos} busy={photosBusy} setBusy={setPhotosBusy}/>
       <details className="extra-fields"><summary>Synonyme & Quelle ergänzen</summary><label>Synonyme / Abkürzungen<input data-testid="input-aliases" placeholder="Mit ; trennen" {...form.register("aliases")}/></label>
         <label>Quelle<input data-testid="input-source" placeholder="Buch, Unterrichtsunterlage oder https://…" maxLength={500} {...form.register("source")}/></label></details>
-      <p className="fineprint">Keine Patientendaten eintragen. Lerninhalte bitte mit Unterricht und Fachliteratur abgleichen.</p>
+      <p className="fineprint">Keine Patientendaten eintragen und keine Fotos, auf denen Patient:innen zu erkennen sind. Lerninhalte bitte mit Unterricht und Fachliteratur abgleichen.</p>
       {error && <div role="alert" className="error"><AlertCircle size={17}/>{error}</div>}
-      <footer className="modal-footer"><button type="button" className="button secondary" onClick={close}>Abbrechen</button><button className="button primary" data-testid="save-entry" disabled={form.formState.isSubmitting}>{form.formState.isSubmitting ? "Wird gespeichert …" : entry ? "Änderungen speichern" : "Eintrag hinzufügen"}<ArrowRight size={17}/></button></footer>
+      <footer className="modal-footer"><button type="button" className="button secondary" onClick={leave}>Abbrechen</button><button className="button primary" data-testid="save-entry" disabled={form.formState.isSubmitting || photosBusy}>{form.formState.isSubmitting ? "Wird gespeichert …" : entry ? "Änderungen speichern" : "Eintrag hinzufügen"}<ArrowRight size={17}/></button></footer>
     </form></Form>
   </Modal>;
 }
@@ -116,22 +195,30 @@ function Importer({ close, done }: { close: () => void; done: (message: string) 
   </Modal>;
 }
 
-function Study({ entries, close }: { entries: Entry[]; close: () => void }) {
+function shuffled<T>(items: T[]) {
+  const result = [...items];
+  for (let i = result.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [result[i], result[j]] = [result[j], result[i]]; }
+  return result;
+}
+function Study({ entries: selected, close }: { entries: Entry[]; close: () => void }) {
+  // Fixed at the start: the background refresh must not swap the card you are looking at.
+  const [entries, setEntries] = useState(selected);
   const [index, setIndex] = useState(0);
   const [flipped, setFlipped] = useState(false);
   const e = entries[index];
   return <Modal title="Eine kleine Lernrunde." description="Die aktuell gefilterten Einträge, einen Gedanken nach dem anderen." close={close}>
-    {e ? <><div className="study-meta"><span>{index + 1} von {entries.length}</span><span>{e.categories[0]}</span></div><button className={`study-card ${flipped ? "flipped" : ""}`} data-testid="flip-card" onClick={() => setFlipped(!flipped)}><small>{flipped ? "DIE ERKLÄRUNG" : "WAS BEDEUTET …"}</small><strong>{flipped ? e.definition : e.concept}</strong><span><RotateCw size={15}/>{flipped ? "Zurück zum Begriff" : "Tippen, um aufzudecken"}</span></button>
+    {e ? <><div className="study-meta"><span>{index + 1} von {entries.length} · {e.categories[0]}</span><button className="text-button" data-testid="shuffle-cards" onClick={() => { setEntries(shuffled(entries)); setIndex(0); setFlipped(false); }}><Shuffle size={14}/>Mischen</button></div><button className={`study-card ${flipped ? "flipped" : ""}`} data-testid="flip-card" onClick={() => setFlipped(!flipped)}><small>{flipped ? "DIE ERKLÄRUNG" : "WAS BEDEUTET …"}</small><strong>{flipped ? e.definition : e.concept}</strong>{flipped && e.photos.map(p => <img key={p.id} src={photoUrl(p)} alt={p.caption || `Foto zu ${e.concept}`}/>)}<span><RotateCw size={15}/>{flipped ? "Zurück zum Begriff" : "Tippen, um aufzudecken"}</span></button>
       <footer className="modal-footer"><button className="button secondary" disabled={index === 0} onClick={() => { setIndex(index - 1); setFlipped(false); }}><ChevronLeft size={16}/>Zurück</button><button className="button primary" data-testid="next-card" onClick={() => { setIndex((index + 1) % entries.length); setFlipped(false); }}>{index === entries.length - 1 ? "Nochmal von vorn" : "Nächster Begriff"}<ArrowRight size={16}/></button></footer></> : <p>Keine Einträge ausgewählt. Hebe zuerst deine Filter auf.</p>}
   </Modal>;
 }
 
-function EntryCard({ entry, admin, edit, remove, expanded, expand }: { entry: Entry; admin: boolean; edit: () => void; remove: () => void; expanded: boolean; expand: () => void }) {
+function EntryCard({ entry, admin, edit, remove, expanded, expand, openPhoto }: { entry: Entry; openPhoto: (index: number) => void; admin: boolean; edit: () => void; remove: () => void; expanded: boolean; expand: () => void }) {
   return <article className="entry-card" data-testid={`entry-${entry.id}`}>
     <div className="entry-top"><div className="entry-heading"><button className="term-button" onClick={expand} aria-expanded={expanded} data-testid={`expand-${entry.id}`}><h2>{entry.concept}</h2></button><span className="category-badge">{entry.categories[0]}</span></div>
       <button className="icon-button expand-button" onClick={expand} aria-label={`${entry.concept}: ${expanded ? "weniger" : "mehr"} anzeigen`}><ChevronRight size={19} className={expanded ? "turned" : ""}/></button></div>
     <p className="definition">{entry.definition}</p>
     {entry.example && <div className="example"><span>ALLTAGSBEISPIEL</span><p>{entry.example}</p></div>}
+    {entry.photos.length > 0 && <div className="entry-photos">{entry.photos.map((p, i) => <button key={p.id} onClick={() => openPhoto(i)} title={p.caption || undefined} aria-label={`Foto vergrößern: ${p.caption || entry.concept}`} data-testid={`photo-${entry.id}-${i}`}><img src={photoUrl(p)} alt="" loading="lazy"/></button>)}</div>}
     {expanded && <div className="entry-details">
       {entry.aliases.length > 0 && <p><strong>Auch bekannt als:</strong> {entry.aliases.join(", ")}</p>}
       {entry.categories.length > 1 && <p><strong>Kategorien:</strong> {entry.categories.join(", ")}</p>}
@@ -159,6 +246,7 @@ function Glossary() {
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState("");
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [viewing, setViewing] = useState<{ entry: Entry; index: number } | null>(null);
   const [notice, setNotice] = useState("");
   const [randomIndex, setRandomIndex] = useState(0);
   const { data: all = [], isLoading, error, refetch, isFetching } = useQuery<Entry[]>({ queryKey: ["/api/entries"], refetchInterval: 20000, refetchOnWindowFocus: true });
@@ -171,6 +259,7 @@ function Glossary() {
     const haystack = [e.concept, ...e.aliases, ...(fulltext ? [e.definition, e.example] : [])].join(" ");
     return (!category || e.categories.includes(category)) && (!letter || normalize(e.concept).startsWith(letter.toLowerCase())) && normalize(haystack).includes(normalize(search));
   }).sort((a, b) => sort === "new" ? b.createdAt.localeCompare(a.createdAt) : a.concept.localeCompare(b.concept, "de")), [all, search, category, letter, sort, fulltext]);
+  const letters = useMemo(() => new Set(all.map(e => normalize(e.concept)[0]?.toUpperCase())), [all]);
   const maxPages = Math.max(1, Math.ceil(filtered.length / 8));
   const currentPage = Math.min(pageNumber, maxPages);
   const visible = filtered.slice((currentPage - 1) * 8, currentPage * 8);
@@ -209,10 +298,10 @@ function Glossary() {
         <div className="content-grid"><section className="glossary-main" aria-label="Glossareinträge">
           <div className="search-row"><label className="search-input"><Search size={20}/><span className="sr-only">Glossar durchsuchen</span><input data-testid="search" value={search} placeholder="Welchen Begriff suchst du?" onChange={e => setSearch(e.target.value)}/>{search && <button className="icon-button" aria-label="Suche leeren" onClick={() => setSearch("")}><X size={17}/></button>}</label><label className="fulltext"><input type="checkbox" checked={fulltext} onChange={e => setFulltext(e.target.checked)} data-testid="fulltext"/>Volltextsuche</label></div>
           <div className="tabs-row"><div className="sort-tabs"><button className={sort === "alpha" ? "active" : ""} onClick={() => setSort("alpha")} data-testid="sort-alpha">Alle Einträge<span>{filtered.length}</span></button><button className={sort === "new" ? "active" : ""} onClick={() => setSort("new")} data-testid="sort-new">Zuletzt ergänzt</button></div><button className="icon-button" aria-label="Einträge aktualisieren" title="Einträge aktualisieren" onClick={() => refetch()} data-testid="refresh"><RotateCw size={16} className={isFetching ? "spinning" : ""}/></button></div>
-          <nav className="alphabet" aria-label="Nach Anfangsbuchstabe filtern"><button className={!letter ? "active" : ""} onClick={() => setLetter("")} data-testid="letter-all">Alle</button>{"ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").map(l => <button key={l} aria-pressed={letter === l} className={letter === l ? "active" : ""} onClick={() => setLetter(l)} data-testid={`letter-${l}`}>{l}</button>)}</nav>
+          <nav className="alphabet" aria-label="Nach Anfangsbuchstabe filtern"><button className={!letter ? "active" : ""} onClick={() => setLetter("")} data-testid="letter-all">Alle</button>{"ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").map(l => <button key={l} disabled={!letters.has(l) && letter !== l} aria-pressed={letter === l} className={letter === l ? "active" : ""} onClick={() => setLetter(l)} data-testid={`letter-${l}`}>{l}</button>)}</nav>
           <div className="results-heading"><span>{category || (letter ? `Buchstabe ${letter}` : "Euer gesammeltes Wissen")}</span><small>{filtered.length} {filtered.length === 1 ? "Eintrag" : "Einträge"}</small>{(category || letter || search) && <button className="text-button" onClick={reset} data-testid="reset-filters">Filter aufheben<X size={13}/></button>}</div>
           {isLoading ? <div className="loading-list" aria-label="Glossar wird geladen">{[1, 2, 3].map(i => <div className="skeleton-card" key={i}><span/><span/><span/></div>)}</div> :
-          visible.length ? <div className="entry-list">{visible.map(e => <EntryCard key={e.id} entry={e} admin={admin} expanded={expanded === e.id} expand={() => setExpanded(expanded === e.id ? null : e.id)} edit={() => setEditing(e)} remove={() => { setDeleting(e); setDeleteError(""); }}/>)}</div> :
+          visible.length ? <div className="entry-list">{visible.map(e => <EntryCard key={e.id} entry={e} admin={admin} expanded={expanded === e.id} expand={() => setExpanded(expanded === e.id ? null : e.id)} openPhoto={index => setViewing({ entry: e, index })} edit={() => setEditing(e)} remove={() => { setDeleting(e); setDeleteError(""); }}/>)}</div> :
           !error && <div className="empty-state"><BookOpen size={32}/><h2>{all.length ? "Hier ist noch Platz für Wissen." : "Das erste Wort gehört euch."}</h2><p>{all.length ? "Kein passender Begriff gefunden. Versuche es ohne Filter oder ergänze ihn selbst." : "Füge euren ersten Begriff hinzu oder importiere als Admin euer Moodle-Glossar."}</p><button className="button primary" onClick={() => setModal("new")}><Plus size={17}/>Begriff ergänzen</button></div>}
           {maxPages > 1 && <div className="pagination"><button className="button secondary" disabled={currentPage === 1} onClick={() => setPageNumber(currentPage - 1)}><ChevronLeft size={16}/>Zurück</button><span>Seite {currentPage} von {maxPages}</span><button className="button secondary" data-testid="next-page" disabled={currentPage === maxPages} onClick={() => setPageNumber(currentPage + 1)}>Weiter<ChevronRight size={16}/></button></div>}
         </section><aside className="right-rail">
@@ -225,11 +314,12 @@ function Glossary() {
       </main>
     </div>
     {(modal === "new" || editing) && <Editor key={editing?.id || "new"} entry={editing} categories={categories} done={done} close={() => { setModal(null); setEditing(undefined); }}/>}
+    {viewing && <PhotoViewer entry={viewing.entry} start={viewing.index} close={() => setViewing(null)}/>}
     {modal === "login" && <AdminLogin close={() => setModal(null)} login={() => { setAdmin(true); setModal(null); setNotice("Adminmodus aktiv. Du kannst jetzt importieren, bearbeiten und löschen."); }}/>}
     {modal === "import" && <Importer close={() => setModal(null)} done={done}/>}
     {modal === "study" && <Study entries={filtered} close={() => setModal(null)}/>}
-    {modal === "help" && <Modal title="Weniger Hürden. Mehr Aha." description="Euer gemeinsames Ergotherapie-Glossar, ganz unkompliziert." close={() => setModal(null)}><div className="help-content"><h3>Nachschlagen</h3><p>Suche nach einem Begriff, nutze das Alphabet oder stöbere in den Themengebieten. Die Volltextsuche findet auch Wörter in Erklärungen und Beispielen.</p><h3>Wissen ergänzen</h3><p>Alle dürfen Einträge erstellen, ohne Konto. Ein Name ist freiwillig. Bitte keine Patientendaten oder persönlichen Gesundheitsinformationen eintragen.</p><h3>Zusammen lernen</h3><p>Unter „Kleine Lernrunde“ werden die aktuell gefilterten Begriffe zu Lernkarten. Tippe auf eine Karte, um die Erklärung aufzudecken.</p><h3>Ordnung halten</h3><p>Nur mit Adminpasswort lassen sich bestehende Einträge bearbeiten und löschen oder Moodle-XML-Dateien importieren. Doppelte Begriffe werden beim Import übersprungen.</p><h3>Für eure Lerngruppe</h3><p>Der Link ist offen: Wer ihn hat, kann lesen und neue Einträge hinzufügen. Neue Beiträge anderer erscheinen spätestens nach etwa 20 Sekunden. Es gibt keine persönliche Lernstandsverfolgung.</p></div></Modal>}
-    {deleting && <Modal title="Diesen Begriff wirklich löschen?" description={`„${deleting.concept}“ wird für alle aus dem Glossar entfernt.`} close={() => { if (!deleteBusy) setDeleting(undefined); }}><p>Das lässt sich nicht rückgängig machen. Exportiere bei Bedarf vorher ein XML-Backup.</p>{deleteError && <div role="alert" className="error">{deleteError}</div>}<footer className="modal-footer"><button className="button secondary" disabled={deleteBusy} onClick={() => setDeleting(undefined)}>Behalten</button><button className="button destructive" data-testid="confirm-delete" disabled={deleteBusy} onClick={async () => { setDeleteBusy(true); try { await apiRequest("DELETE", `/api/entries/${deleting.id}`); setDeleting(undefined); done("Eintrag gelöscht."); } catch (e) { setDeleteError((e as Error).message); } finally { setDeleteBusy(false); } }}>{deleteBusy ? "Wird gelöscht …" : "Ja, Eintrag löschen"}<Trash2 size={16}/></button></footer></Modal>}
+    {modal === "help" && <Modal title="Weniger Hürden. Mehr Aha." description="Euer gemeinsames Ergotherapie-Glossar, ganz unkompliziert." close={() => setModal(null)}><div className="help-content"><h3>Nachschlagen</h3><p>Suche nach einem Begriff, nutze das Alphabet oder stöbere in den Themengebieten. Die Volltextsuche findet auch Wörter in Erklärungen und Beispielen.</p><h3>Wissen ergänzen</h3><p>Alle dürfen Einträge erstellen, ohne Konto. Ein Name ist freiwillig. Bitte keine Patientendaten oder persönlichen Gesundheitsinformationen eintragen.</p><h3>Fotos zeigen</h3><p>Beim Anlegen eines Begriffs kannst du bis zu vier Fotos auswählen, hineinziehen oder als Screenshot einfügen. In bestehende Einträge kommen Fotos über den Adminbereich: anmelden, beim Begriff auf „Bearbeiten“ und dann auf „Foto hinzufügen“. Bitte nur eigene oder frei nutzbare Bilder und keine erkennbaren Patient:innen.</p><h3>Zusammen lernen</h3><p>Unter „Kleine Lernrunde“ werden die aktuell gefilterten Begriffe zu Lernkarten. Tippe auf eine Karte, um die Erklärung aufzudecken.</p><h3>Ordnung halten</h3><p>Nur mit Adminpasswort lassen sich bestehende Einträge bearbeiten und löschen oder Moodle-XML-Dateien importieren. Doppelte Begriffe werden beim Import übersprungen.</p><h3>Für eure Lerngruppe</h3><p>Der Link ist offen: Wer ihn hat, kann lesen und neue Einträge hinzufügen. Neue Beiträge anderer erscheinen spätestens nach etwa 20 Sekunden. Es gibt keine persönliche Lernstandsverfolgung.</p></div></Modal>}
+    {deleting && <Modal title="Diesen Begriff wirklich löschen?" description={`„${deleting.concept}“ wird für alle aus dem Glossar entfernt.`} close={() => { if (!deleteBusy) setDeleting(undefined); }}><p>Das lässt sich nicht rückgängig machen. {deleting.photos.length > 0 ? "Auch die Fotos werden gelöscht. Ein XML-Export sichert nur die Texte." : "Exportiere bei Bedarf vorher ein XML-Backup."}</p>{deleteError && <div role="alert" className="error">{deleteError}</div>}<footer className="modal-footer"><button className="button secondary" disabled={deleteBusy} onClick={() => setDeleting(undefined)}>Behalten</button><button className="button destructive" data-testid="confirm-delete" disabled={deleteBusy} onClick={async () => { setDeleteBusy(true); try { await apiRequest("DELETE", `/api/entries/${deleting.id}`); setDeleting(undefined); done("Eintrag gelöscht."); } catch (e) { setDeleteError((e as Error).message); } finally { setDeleteBusy(false); } }}>{deleteBusy ? "Wird gelöscht …" : "Ja, Eintrag löschen"}<Trash2 size={16}/></button></footer></Modal>}
   </div>;
 }
 

@@ -16,6 +16,7 @@ else delete process.env.DATABASE_URL;
 delete process.env.POSTGRES_URL;
 delete process.env.VERCEL;
 const {default:handler} = await import("../api/index.js");
+const {storage} = await import("../server/storage.js");
 const server = createServer(handler);
 await new Promise<void>(resolve => server.listen(0,"127.0.0.1",resolve));
 const {port} = server.address() as {port:number};
@@ -26,7 +27,46 @@ async function request(path:string,method="GET",data?:unknown,token?:string) {
 }
 after(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));
+  await storage.close();
   rmSync(folder,{recursive:true,force:true});
+});
+// The server checks signatures and sizes, so these need not be decodable pictures.
+const jpeg = (fill:number,size=64) => Buffer.concat([Buffer.from([0xff,0xd8,0xff,0xe0]),Buffer.alloc(size,fill)]).toString("base64");
+test("photos: create, serve, edit, reject and clean up", async () => {
+  const photoBody = {...body,concept:"Fotobegriff"};
+  assert.equal((await request("/api/entries","POST",{...photoBody,photos:[{data:Buffer.from("<svg onload='alert(1)'/>").toString("base64")}]})).status,400,"SVG");
+  assert.equal((await request("/api/entries","POST",{...photoBody,photos:[{data:"kein base64!"}]})).status,400);
+  assert.equal((await request("/api/entries","POST",{...photoBody,photos:[{data:jpeg(1,700_100)}]})).status,400,"too large");
+  assert.equal((await request("/api/entries","POST",{...photoBody,photos:Array(5).fill({data:jpeg(1)})})).status,400,"too many");
+  assert.equal((await (await request("/api/entries")).json()).some((e:any) => e.concept === "Fotobegriff"),false,"rejected photos leave no entry");
+  const created = await request("/api/entries","POST",{...photoBody,photos:[{data:jpeg(1),caption:" Greifen <b>üben</b> "},{data:jpeg(2)}]});
+  assert.equal(created.status,201);
+  const entry = await created.json();
+  assert.deepEqual(entry.photos.map((p:any) => p.caption),["Greifen üben",""]);
+  const listed = (await (await request("/api/entries")).json()).find((e:any) => e.id === entry.id);
+  assert.deepEqual(listed.photos,entry.photos,"list contains metadata only");
+  const [first,second] = entry.photos;
+  const image = await request(`/api/index?route=photos/${first.id}`);
+  assert.equal(image.headers.get("content-type"),"image/jpeg");
+  assert.match(image.headers.get("cache-control")!,/immutable/);
+  assert.equal(Buffer.from(await image.arrayBuffer()).toString("base64"),jpeg(1));
+  assert.equal((await request(`/api/entries/${entry.id}`,"PUT",{...photoBody,version:1,photos:[]})).status,401);
+  const {token} = await (await request("/api/login","POST",{password:process.env.ADMIN_PASSWORD})).json();
+  const untouched = await (await request(`/api/entries/${entry.id}`,"PUT",{...photoBody,version:1},token)).json();
+  assert.deepEqual(untouched.photos,entry.photos,"saving without a photo list keeps the photos");
+  const edited = await (await request(`/api/entries/${entry.id}`,"PUT",{...photoBody,version:2,photos:[{data:jpeg(3),caption:"Neu"},{id:second.id,caption:"Zwei"}]},token)).json();
+  assert.deepEqual(edited.photos.map((p:any) => p.caption),["Neu","Zwei"]);
+  assert.equal(edited.photos[1].id,second.id);
+  assert.equal((await request(`/api/photos/${first.id}`)).status,404,"removed photo");
+  assert.equal((await request(`/api/entries/${entry.id}`,"PUT",{...photoBody,version:2,photos:[]},token)).status,409);
+  assert.equal((await request(`/api/photos/${second.id}`)).status,200,"version conflict changes nothing");
+  const other = await (await request("/api/entries","POST",{...photoBody,concept:"Fremd"})).json();
+  const stolen = await (await request(`/api/entries/${other.id}`,"PUT",{...photoBody,concept:"Fremd",version:1,photos:[{id:second.id}]},token)).json();
+  assert.deepEqual(stolen.photos,[],"photos of other entries cannot be taken over");
+  const full = await request("/api/entries","POST",{...photoBody,concept:"Vier große",photos:[1,2,3,4].map(n => ({data:jpeg(n,699_990)}))});
+  assert.equal(full.status,201,"maximum payload fits the request limit");
+  for (const id of [entry.id,other.id,(await full.json()).id]) assert.equal((await request(`/api/entries/${id}`,"DELETE",undefined,token)).status,200);
+  assert.equal((await request(`/api/photos/${second.id}`)).status,404,"deleting an entry deletes its photos");
 });
 test("HTTP end to end: public creation, admin gates, persistence, versioning and atomic XML import", async () => {
   assert.equal((await request("/api/index?route=health")).status,200,"Vercel query rewrite");

@@ -5,12 +5,13 @@ Das gemeinsame Ergotherapie-Glossar für Catha und ihre Mitlernenden. Ohne Regis
 ## Das ist enthalten
 
 - **Öffentlich:** Begriffe lesen und anlegen, alphabetische Navigation, Themengebiete, Suche nach Begriffen und Synonymen, optionale Volltextsuche, Sortierung und Lernkarten.
-- **Admin:** Bestehende Einträge bearbeiten und löschen sowie Moodle-XML importieren. Die Berechtigungsprüfung erfolgt auf dem Server, nicht nur durch ausgeblendete Buttons.
+- **Fotos:** Bis zu vier Fotos pro Eintrag mit optionaler Beschreibung, per Auswahl, Hineinziehen oder Einfügen. Antippen vergrößert sie, Lernkarten zeigen sie auf der Rückseite.
+- **Admin:** Bestehende Einträge bearbeiten (auch Fotos ergänzen und entfernen) und löschen sowie Moodle-XML importieren. Die Berechtigungsprüfung erfolgt auf dem Server, nicht nur durch ausgeblendete Buttons.
 - **Gemeinsam:** Eine zentrale Datenbank, automatischer Abruf alle 20 Sekunden und Konflikterkennung beim Bearbeiten.
 - **Daten mitnehmen:** XML-Export, Importvorschau, Kategorien und Synonyme. Doppelte Begriffe werden ohne Beachtung der Groß-/Kleinschreibung übersprungen.
 - **Oberfläche:** Deutsch, mobil nutzbar, Hell-/Dunkelmodus und tastaturbedienbare Dialoge.
 
-Das ist eine eigenständige App, keine Moodle-Installation. Es gibt keine Nutzerkonten, Kommentare, Uploads von Bildern, persönliche Lernstandsverfolgung oder medizinische Qualitätskontrolle.
+Das ist eine eigenständige App, keine Moodle-Installation. Es gibt keine Nutzerkonten, Kommentare, persönliche Lernstandsverfolgung oder medizinische Qualitätskontrolle.
 
 ## Schnellstart lokal
 
@@ -88,7 +89,7 @@ Node.js Version: 22.x
 
 API-Funktionen liegen unter `api/`; Vercel unterstützt dort TypeScript-Funktionen ([Vercel-Dokumentation](https://vercel.com/docs/functions/runtimes/node-js)). Das Projekt verwendet genau eine Funktion, die die Express-API bedient.
 
-Beim ersten Datenzugriff erzeugt die App die Tabelle `entries`. Der DB-Nutzer benötigt deshalb einmalig CREATE-Rechte sowie dauerhaft SELECT, INSERT, UPDATE und DELETE. Ein bestehendes, leeres App-Datenbankschema reicht aus; kein manuelles SQL ist nötig.
+Beim ersten Datenzugriff erzeugt die App die Tabellen `entries` und `photos`. Bestehende Datenbanken ohne `photos` werden dabei automatisch ergänzt. Der DB-Nutzer benötigt deshalb einmalig CREATE-Rechte sowie dauerhaft SELECT, INSERT, UPDATE und DELETE. Ein bestehendes, leeres App-Datenbankschema reicht aus; kein manuelles SQL ist nötig.
 
 **Wichtig:** Auf Vercel gibt es absichtlich keinen SQLite-Fallback. Fehlt die PostgreSQL-Verbindung, zeigt die App einen Konfigurationsfehler, statt Daten scheinbar zu speichern und später zu verlieren.
 
@@ -105,6 +106,16 @@ Es wurden keine kostenpflichtigen Dienste für dich gebucht. Preise, Freikonting
 7. XML exportieren und außerhalb der App aufbewahren.
 
 Die mitgelieferte Computer-Vorschau nutzt eine separate SQLite-Datenbank. Änderungen in dieser Vorschau werden nicht automatisch nach Vercel übertragen; nutze bei Bedarf den XML-Export.
+
+## Fotos
+
+- **Ablage:** Fotos liegen in der Tabelle `photos` derselben Datenbank. Es ist kein zusätzlicher Speicherdienst und keine weitere Umgebungsvariable nötig.
+- **Größe:** Der Browser verkleinert jedes Foto vor dem Hochladen auf höchstens 1600 Pixel Kantenlänge und 700 KB (JPEG). Behalte das Speicherkontingent des Datenbankanbieters im Blick.
+- **Metadaten:** Beim Verkleinern im Browser gehen Aufnahmedaten wie der GPS-Standort verloren. Direkte API-Aufrufe durchlaufen diesen Schritt nicht.
+- **Formate:** JPG, PNG und WebP. Der Server prüft Größe, Anzahl und Dateisignatur; SVG ist ausgeschlossen.
+- **Rechte:** Wer einen Eintrag neu anlegt, darf Fotos mitgeben. In bestehenden Einträgen ändert sie nur der Admin.
+- **Löschen:** Mit dem Eintrag verschwinden auch seine Fotos.
+- **Backup:** Der XML-Export enthält keine Fotos. Dafür die Backup-Funktion des Datenbankanbieters nutzen.
 
 ## Euer bestehendes Moodle-Glossar übernehmen
 
@@ -154,8 +165,8 @@ Die vorherige 120-Begriffe-Datei ist nicht im Projekt enthalten. Du kannst sie o
 | Aktion | Ohne Anmeldung | Admin |
 | --- | --- | --- |
 | Lesen, suchen, Lernkarten | Ja | Ja |
-| Neue Einträge anlegen | Ja | Ja |
-| Bestehende Einträge bearbeiten | Nein | Ja |
+| Neue Einträge anlegen, auch mit Fotos | Ja | Ja |
+| Bestehende Einträge und ihre Fotos bearbeiten | Nein | Ja |
 | Einträge löschen | Nein | Ja |
 | XML importieren | Nein | Ja |
 | Öffentliche Inhalte exportieren | API öffentlich; Button im Adminmodus | Ja |
@@ -182,11 +193,13 @@ Projektaufbau:
 
 ```text
 client/src/App.tsx       Oberfläche und Dialoge
+client/src/lib/photos.ts Fotos im Browser verkleinern
 client/src/index.css     Cathapedia-Design
 shared/schema.ts        Datenmodell und Eingabevalidierung
 server/app.ts           Express-App und Fehlerbehandlung
 server/routes.ts        API und Rechte
 server/auth.ts          Signierte Adminsitzungen
+server/photos.ts        Prüfung hochgeladener Fotos
 server/storage.ts       PostgreSQL / lokales SQLite
 server/xml.ts           Moodle-XML-Import und -Export
 api/index.ts            Vercel-Funktion
